@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"rb_session_multi",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"rb_session_multi",
+  "parent":{
+    "name":"Rebobina",
+    "path":"folders/Rebobina.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

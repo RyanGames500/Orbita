@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"rb_net_orbita",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"rb_net_orbita",
+  "parent":{
+    "name":"Rebobina",
+    "path":"folders/Rebobina.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"rb_clock",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"rb_clock",
+  "parent":{
+    "name":"Rebobina",
+    "path":"folders/Rebobina.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

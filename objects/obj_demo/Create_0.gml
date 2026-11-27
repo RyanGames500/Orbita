@@ -21,7 +21,7 @@ instance_create_depth(random_range(120, room_width - 120), random_range(180, roo
 
 // --- Eventos del sistema ---
 orb_on(ORB_EV_CONNECTED, function(_d, _from) {
-	agregar("Conectado. Mi id: " + string(_d.my_id));
+	agregar(_d.resumed ? "Reconectado: volviste a tu mismo lugar" : "Conectado. Mi id: " + string(_d.my_id));
 });
 orb_on(ORB_EV_DISCONNECTED, function(_d, _from) {
 	agregar("Desconectado (" + string(_d.reason) + "). Reintentando...");
@@ -35,6 +35,12 @@ orb_on(ORB_EV_JOINED, function(_d, _from) {
 });
 orb_on(ORB_EV_LEFT, function(_d, _from) {
 	agregar("Salio el jugador " + string(_d.player));
+});
+orb_on(ORB_EV_PLAYER_AWAY, function(_d, _from) {
+	agregar("Al jugador " + string(_d.player) + " se le cayo el internet... guardando su lugar");
+});
+orb_on(ORB_EV_PLAYER_BACK, function(_d, _from) {
+	agregar("El jugador " + string(_d.player) + " volvio");
 });
 orb_on(ORB_EV_HOST, function(_d, _from) {
 	agregar("Nuevo host: " + string(_d.player));

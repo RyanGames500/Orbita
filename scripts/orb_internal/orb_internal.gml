@@ -5,6 +5,11 @@
 
 #macro __ORB          global.__orb_core
 #macro __ORB_PROTOCOL 1
+#macro __ORB_INI      "orbita.ini"   // aquí se guarda el token de la cuenta del jugador
+#macro ORB_EV_LOGIN   "orb:login"    // data: { uid, name, user, guest } — entraste a tu cuenta de jugador
+#macro ORB_EV_ROOM_PROPS "orb:room_props" // data: { props, locked, has_pw, private } — el host cambió los datos de la sala
+#macro ORB_EV_PLAYER_AWAY "orb:player_away" // data: { player } — a ese jugador se le cayó el internet (se le guarda el lugar)
+#macro ORB_EV_PLAYER_BACK "orb:player_back" // data: { player } — volvió a tiempo a su lugar
 
 // Variables globales del motor (se crean una sola vez)
 function __orb_init() {
@@ -15,9 +20,22 @@ function __orb_init() {
 		buffer:          buffer_create(1024, buffer_grow, 1),
 		status:          "off",      // "off" | "connecting" | "connected"
 		my_id:           -1,
+		resume_id:       -1,         // id para volver a mi lugar si se cae el internet (-1 = no)
+		resume_rs:       "",         // código secreto que da el servidor para volver
+		uid:             "",         // id de la cuenta del jugador ("" = sin cuenta)
+		name:            "",         // nombre de la cuenta
+		auth_token:      __orb_token_load(),
+		auth_want:       false,      // pidió orb_login_guest() antes de conectar
+		auth_cb:         undefined,
 		cur_room:        "",
 		want_room:       "",         // sala a la que volver si se reconecta
 		want_room_max:   0,
+		want_room_pw:    "",         // contraseña de esa sala (para volver a entrar si se reconecta)
+		room_props:      {},         // datos de la sala (nombre, mapa, modo...)
+		room_locked:     false,
+		room_has_pw:     false,
+		room_private:    false,
+		room_max:        0,
 		want_room_cb:    undefined,  // callback de orb_join_room llamado antes de conectar
 		host:            -1,
 		slot:            -1,
@@ -130,9 +148,13 @@ function __orb_close_socket() {
 
 function __orb_connection_lost(_reason) {
 	var _was_connected = (__ORB.status == "connected");
+	// Si estaba en una sala y no fue a propósito, al reconectar pido volver a mi mismo lugar
+	if (_was_connected && __ORB.cur_room != "" && !__ORB.manual_off && __ORB.resume_rs != "") __ORB.resume_id = __ORB.my_id;
+	else if (__ORB.manual_off) __ORB.resume_id = -1;
 	__orb_close_socket();
 	__ORB.status = "off";
 	__ORB.my_id = -1;
+	__ORB.uid = "";              // al reconectar vuelve a entrar solo con el token guardado
 	__ORB.host = -1;
 	__ORB.slot = -1;
 	__ORB.ping = -1;
@@ -268,7 +290,9 @@ function __orb_manager_async() {
 				t: "hello",
 				proto: __ORB_PROTOCOL,
 				game: ORB_GAME_ID,
-				key: (ORB_GAME_KEY == "") ? "" : md5_string_utf8(ORB_GAME_KEY)
+				key: (ORB_GAME_KEY == "") ? "" : md5_string_utf8(ORB_GAME_KEY),
+				auth: __ORB.auth_token,  // cuenta del jugador guardada en esta PC ("" = ninguna)
+				resume: (__ORB.resume_id >= 0) ? { id: __ORB.resume_id, rs: __ORB.resume_rs } : undefined
 			});
 		} else {
 			__orb_connection_lost("connect_failed");
@@ -314,12 +338,42 @@ function __orb_handle(_m) {
 			__ORB.last_state_json = "";
 			__ORB.entity_cache = {};
 			__orb_log("Listo. Mi id es " + string(__ORB.my_id));
-			__orb_dispatch(ORB_EV_CONNECTED, { my_id: __ORB.my_id }, -1);
-			// Volver a la sala si nos habíamos desconectado (y el juego no pidió otra cosa)
-			if (__ORB.cur_room == "" && __ORB.want_room != "") {
+			var _resumed = (_m[$ "resumed"] == true);
+			__ORB.resume_rs = is_string(_m[$ "rs"]) ? _m[$ "rs"] : "";
+			__ORB.resume_id = -1;
+			if (_resumed) __orb_log("Volviste a tu mismo lugar en la sala");
+			// Cuenta del jugador (si el juego tenía un token guardado)
+			__ORB.uid = is_string(_m[$ "uid"]) ? _m[$ "uid"] : "";
+			__ORB.name = is_string(_m[$ "name"]) ? _m[$ "name"] : "";
+			var _aerr = _m[$ "auth_err"];
+			if (is_string(_aerr)) {
+				if (_aerr == "bad_token") {
+					__ORB.auth_token = "";
+					__orb_token_save("");
+				}
+				__orb_dispatch(ORB_EV_ERROR, { code: _aerr, msg: "No se pudo entrar a la cuenta guardada" }, -1);
+			}
+			__orb_dispatch(ORB_EV_CONNECTED, { my_id: __ORB.my_id, resumed: _resumed }, -1);
+			if (__ORB.uid != "") {
+				__ORB.auth_want = false;
+				var _lcb = __ORB.auth_cb;
+				__ORB.auth_cb = undefined;
+				var _ldata = { uid: __ORB.uid, name: __ORB.name };
+				__orb_dispatch(ORB_EV_LOGIN, _ldata, -1);
+				__orb_call(_lcb, true, _ldata);
+			} else if (__ORB.auth_want) {
+				// orb_login_guest() se llamó antes de conectar
+				__ORB.auth_want = false;
+				var _acb = __ORB.auth_cb;
+				__ORB.auth_cb = undefined;
+				orb_login_guest(_acb);
+			}
+			// Volver a la sala si nos habíamos desconectado (y el juego no pidió otra cosa).
+			// Si el servidor nos devolvió a nuestro lugar (resumed), ya estamos adentro: llega "room" solo.
+			if (!_resumed && __ORB.cur_room == "" && __ORB.want_room != "") {
 				var _cb = __ORB.want_room_cb;
 				__ORB.want_room_cb = undefined;
-				__orb_request("join", { rm: __ORB.want_room, mx: __ORB.want_room_max }, _cb);
+				__orb_request("join", { rm: __ORB.want_room, mx: __ORB.want_room_max, pw: __ORB.want_room_pw }, _cb);
 			}
 		break;
 
@@ -350,11 +404,14 @@ function __orb_handle(_m) {
 			__ORB.slot = _m[$ "slot"];
 			__ORB.last_state_json = "";   // reenviar todo a la sala nueva
 			__ORB.entity_cache = {};
+			__orb_room_info(_m);
 			if (__ORB.cur_room != "") {
 				__ORB.in_queue = false;
+				if (__ORB.want_room != __ORB.cur_room) __ORB.want_room_pw = "";
 				__ORB.want_room = __ORB.cur_room; // si se cae el internet, volvemos aquí
 			} else {
 				__ORB.want_room = "";
+				__ORB.want_room_pw = "";
 			}
 
 			var _list = _m[$ "players"];
@@ -368,7 +425,7 @@ function __orb_handle(_m) {
 					__ORB.world[$ string(_w[$ "id"])] = { wid: _w[$ "id"], p: _w[$ "p"], inst: noone };
 				}
 			}
-			__orb_dispatch(ORB_EV_ROOM, { name: __ORB.cur_room, host: __ORB.host, slot: __ORB.slot }, -1);
+			__orb_dispatch(ORB_EV_ROOM, { name: __ORB.cur_room, host: __ORB.host, slot: __ORB.slot, resumed: (_m[$ "resumed"] == true) }, -1);
 		break;
 
 		case "join":
@@ -414,6 +471,31 @@ function __orb_handle(_m) {
 			if (is_array(_ds)) {
 				for (var i = 0; i < array_length(_ds); i++) __orb_remove_entity(_pl, string(_ds[i]));
 			}
+		break;
+
+		case "away":
+		case "back":
+			var _ap = __ORB.players[$ string(_m[$ "id"])];
+			var _away = (_m.t == "away");
+			if (is_struct(_ap)) {
+				_ap.away = _away;
+				if (instance_exists(_ap.inst)) _ap.inst.orb_away = _away;
+			}
+			__orb_dispatch(_away ? ORB_EV_PLAYER_AWAY : ORB_EV_PLAYER_BACK, { player: _m[$ "id"] }, -1);
+		break;
+
+		case "room_props":
+			__orb_room_info(_m);
+			__orb_dispatch(ORB_EV_ROOM_PROPS, { props: __ORB.room_props, locked: __ORB.room_locked, has_pw: __ORB.room_has_pw, private: __ORB.room_private }, -1);
+		break;
+
+		case "name":
+			var _np = __ORB.players[$ string(_m[$ "id"])];
+			if (is_struct(_np)) {
+				_np.name = is_string(_m[$ "name"]) ? _m[$ "name"] : "";
+				if (instance_exists(_np.inst)) _np.inst.orb_name = _np.name;
+			}
+			__orb_dispatch(ORB_EV_PLAYER_DATA, { player: _m[$ "id"] }, -1);
 		break;
 
 		case "pd":
@@ -476,6 +558,9 @@ function __orb_add_player(_info) {
 	__ORB.players[$ _key] = {
 		pid:  _id,
 		slot: _info[$ "slot"],
+		uid:  is_string(_info[$ "uid"]) ? _info[$ "uid"] : "",   // id de su cuenta ("" si no tiene)
+		name: is_string(_info[$ "nm"]) ? _info[$ "nm"] : "",     // nombre de su cuenta
+		away: (_info[$ "away"] == true),                         // se le cayó el internet (se le guarda el lugar)
 		s:    is_struct(_info[$ "s"]) ? _info[$ "s"] : {},
 		pd:   is_struct(_info[$ "pd"]) ? _info[$ "pd"] : {},
 		e:    is_struct(_info[$ "e"]) ? _info[$ "e"] : {},
@@ -556,7 +641,10 @@ function __orb_sync_views() {
 				orb_id:     _pl.pid,
 				orb_slot:   _pl.slot,
 				orb_state:  _pl.s,
-				orb_data:   _pl.pd
+				orb_data:   _pl.pd,
+				orb_uid:    _pl.uid,
+				orb_name:   _pl.name,
+				orb_away:   _pl.away
 			});
 		}
 
@@ -712,4 +800,50 @@ function __orb_apply_struct(_inst, _data, _first) {
 		}
 	}
 	return false;
+}
+
+// ------------------------------------------------------
+// Cuenta del jugador: el token se guarda en orbita.ini
+// ------------------------------------------------------
+function __orb_token_load() {
+	ini_open(__ORB_INI);
+	var _t = ini_read_string("cuenta", "token", "");
+	ini_close();
+	return _t;
+}
+
+function __orb_token_save(_token) {
+	ini_open(__ORB_INI);
+	if (_token == "") ini_key_delete("cuenta", "token");
+	else ini_write_string("cuenta", "token", _token);
+	ini_close();
+}
+
+// Respuesta del servidor al entrar a una cuenta (invitado, usuario o token)
+function __orb_auth_done(_ok, _d, _cb) {
+	if (_ok && is_struct(_d)) {
+		__ORB.uid = is_string(_d[$ "uid"]) ? _d[$ "uid"] : "";
+		__ORB.name = is_string(_d[$ "name"]) ? _d[$ "name"] : "";
+		var _tok = _d[$ "token"];
+		if (is_string(_tok) && _tok != "") {
+			__ORB.auth_token = _tok;
+			__orb_token_save(_tok);
+		}
+		__orb_dispatch(ORB_EV_LOGIN, {
+			uid:   __ORB.uid,
+			name:  __ORB.name,
+			user:  is_string(_d[$ "user"]) ? _d[$ "user"] : "",
+			guest: is_bool(_d[$ "guest"]) ? _d[$ "guest"] : true
+		}, -1);
+	}
+	__orb_call(_cb, _ok, _d);
+}
+
+// Datos de la sala que manda el servidor (en "room" y en "room_props")
+function __orb_room_info(_m) {
+	__ORB.room_props   = is_struct(_m[$ "props"]) ? _m[$ "props"] : {};
+	__ORB.room_locked  = (_m[$ "locked"] == true);
+	__ORB.room_has_pw  = (_m[$ "has_pw"] == true);
+	__ORB.room_private = (_m[$ "private"] == true);
+	if (is_numeric(_m[$ "max"])) __ORB.room_max = _m[$ "max"];
 }

@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"rb_game",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"rb_game",
+  "parent":{
+    "name":"Rebobina",
+    "path":"folders/Rebobina.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"dm_input",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"dm_input",
+  "parent":{
+    "name":"Demo",
+    "path":"folders/Demo.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

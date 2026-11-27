@@ -11,8 +11,8 @@
 #macro ORB_SECURE          false        // true = wss (obligatorio en hostings con https)
 
 // --- Juego ---
-#macro ORB_GAME_ID         "MiJuego"    // separa los datos de cada juego en el mismo servidor
-#macro ORB_GAME_KEY        "b7f7c782-a5cc-41d7-9a77-257aed9a2b86"           // si el servidor tiene GAME_KEY, pon la misma aquí
+#macro ORB_GAME_ID         "MiJuego"    // versión o modo ("1.0", "beta"...): distintas versiones no se juntan en salas, pero comparten la base de datos
+#macro ORB_GAME_KEY        "b7f7c782-a5cc-41d7-9a77-257aed9a2b86"           // clave de tu proyecto (panel web -> Claves y ajustes)
 
 // --- Red ---
 #macro ORB_SEND_EVERY      2            // cada cuántos frames se manda tu estado (2 = 30 veces/seg a 60fps)

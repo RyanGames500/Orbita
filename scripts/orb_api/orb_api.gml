@@ -35,17 +35,70 @@ function orb_ping()         { __orb_init(); return __ORB.ping; }
 // ---------------- Salas ----------------
 
 /// Entra a una sala. _max = máximo de jugadores (0 = sin límite; solo cuenta si la sala es nueva).
-/// _callback(ok, sala_o_error)  error posible: "room_full"
-function orb_join_room(_room, _max = 0, _callback = undefined) {
+/// _password = contraseña de la sala (si la tiene). Si la sala no existe y pones contraseña, se crea con esa contraseña.
+/// _callback(ok, sala_o_error)  errores posibles: "room_full", "wrong_password", "room_locked"
+function orb_join_room(_room, _max = 0, _callback = undefined, _password = "") {
 	__orb_init();
 	__ORB.want_room_max = _max;
+	__ORB.want_room_pw = string(_password);
 	if (__ORB.status != "connected") {
 		__ORB.want_room = string(_room);
 		// Se unirá sola al conectarse (y entonces llamará al callback)
 		__ORB.want_room_cb = _callback;
 		return;
 	}
-	__orb_request("join", { rm: string(_room), mx: _max }, _callback);
+	__orb_request("join", { rm: string(_room), mx: _max, pw: string(_password) }, _callback);
+}
+
+/// Crea una sala nueva y entra de host. Todo es opcional:
+///   { code: "MISALA", max: 4, password: "1234", private: true, props: { nombre: "...", mapa: "...", modo: "..." } }
+/// Sin "code" el servidor inventa un código de 6 letras (ej. "K7QZ2M").
+/// _callback(ok, codigo_o_error)  errores posibles: "room_exists"
+function orb_create_room(_options = {}, _callback = undefined) {
+	__orb_init();
+	var _o = is_struct(_options) ? _options : {};
+	var _pw = is_string(_o[$ "password"]) ? _o[$ "password"] : "";
+	__ORB.want_room_pw = _pw;
+	__ORB.want_room_max = is_numeric(_o[$ "max"]) ? _o[$ "max"] : 0;
+	__orb_request("room_create", {
+		rm:      is_string(_o[$ "code"]) ? _o[$ "code"] : "",
+		mx:      __ORB.want_room_max,
+		pw:      _pw,
+		private: (_o[$ "private"] == true),
+		props:   is_struct(_o[$ "props"]) ? _o[$ "props"] : {}
+	}, _callback);
+}
+
+// Datos de tu sala actual
+function orb_room_props()        { __orb_init(); return __ORB.room_props; }    // struct (nombre, mapa, modo...)
+function orb_room_locked()       { __orb_init(); return __ORB.room_locked; }   // true = nadie más puede entrar
+function orb_room_has_password() { __orb_init(); return __ORB.room_has_pw; }
+function orb_room_private()      { __orb_init(); return __ORB.room_private; }  // true = no sale en orb_list_rooms
+function orb_room_max()          { __orb_init(); return __ORB.room_max; }      // 0 = sin límite
+
+/// (Solo el host) Cambia datos de la sala. Se mezclan con los que ya tenía; pon un dato en undefined para borrarlo.
+/// Todos los de la sala reciben ORB_EV_ROOM_PROPS. _callback(ok, error)  error posible: "not_host"
+function orb_set_room_props(_props, _callback = undefined) {
+	__orb_init();
+	__orb_request("room_set", { props: _props }, _callback);
+}
+
+/// (Solo el host) Cierra o abre la sala. Cerrada, nadie más puede entrar (por ejemplo, cuando empieza la partida).
+function orb_lock_room(_locked, _callback = undefined) {
+	__orb_init();
+	__orb_request("room_set", { locked: (_locked == true) }, _callback);
+}
+
+/// (Solo el host) Pone o cambia la contraseña. "" la quita. Los que ya están adentro se quedan.
+function orb_set_room_password(_password, _callback = undefined) {
+	__orb_init();
+	__orb_request("room_set", { pw: string(_password) }, _callback);
+}
+
+/// (Solo el host) Privada = no sale en orb_list_rooms (solo entra quien sabe el código).
+function orb_set_room_private(_private, _callback = undefined) {
+	__orb_init();
+	__orb_request("room_set", { private: (_private == true) }, _callback);
 }
 
 /// Sale de la sala actual (o de la cola de búsqueda).
@@ -68,7 +121,7 @@ function orb_kick(_player) {
 	__orb_send(_m);
 }
 
-/// _callback(ok, lista)  lista = [{ id, players, max }, ...]
+/// _callback(ok, lista)  lista = [{ id, players, max, props, locked, has_pw }, ...]   (las privadas no salen)
 function orb_list_rooms(_callback) { __orb_init(); __orb_request("rooms", {}, _callback); }
 
 /// _callback(ok, lista_de_ids)
@@ -145,6 +198,13 @@ function orb_player_slot(_player) {
 	var _pl = __ORB.players[$ string(_player)];
 	if (is_struct(_pl)) return _pl.slot;
 	return (_player == __ORB.my_id) ? __ORB.slot : -1;
+}
+
+/// true si a ese jugador se le cayó el internet y el servidor le está guardando el lugar (unos segundos)
+function orb_player_away(_player) {
+	__orb_init();
+	var _pl = __ORB.players[$ string(_player)];
+	return is_struct(_pl) ? _pl.away : false;
 }
 
 /// Datos que el servidor puso para ese jugador
@@ -233,7 +293,8 @@ function orb_request_server(_name, _data, _callback) {
 }
 
 // ---------------- Base de datos ----------------
-// Los datos quedan en el servidor y se separan por ORB_GAME_ID.
+// Los datos quedan en el servidor, una base de datos por proyecto (todas las versiones la comparten).
+// Colecciones "mi_...": cada jugador con cuenta solo lee y escribe lo suyo (usa "" como clave).
 
 /// _callback(ok, valor)   si no existe: ok = false, valor = "not_found"
 function orb_db_get(_collection, _key, _callback) {
@@ -305,13 +366,108 @@ function orb_discord_send(_channel_id, _text, _callback = undefined) {
 	__orb_request("discord", { ch: string(_channel_id), msg: string(_text) }, _callback);
 }
 
+// ---------------- Cuenta del jugador ----------------
+// Con cuenta, el jugador tiene un id fijo (orb_me()) que sirve para guardar su progreso,
+// y puede usar colecciones "mi_..." donde nadie más puede leer ni escribir.
+// El token se guarda solo en "orbita.ini": al volver a abrir el juego entra solo a su cuenta.
+
+/// Entra como invitado (sin registrarse). Si en esta PC ya tenía cuenta, vuelve a la misma.
+/// Se puede llamar antes de conectar. _callback(ok, datos)  datos = { uid, name, user, guest }
+function orb_login_guest(_callback = undefined) {
+	__orb_init();
+	if (__ORB.status != "connected") {
+		__ORB.auth_want = true;
+		__ORB.auth_cb = _callback;
+		return;
+	}
+	if (__ORB.uid != "") {
+		__orb_call(_callback, true, { uid: __ORB.uid, name: __ORB.name });
+		return;
+	}
+	if (__ORB.auth_token != "") {
+		__orb_request("auth_resume", { token: __ORB.auth_token }, method({ cb: _callback }, function(_ok, _d) {
+			if (_ok) {
+				__orb_auth_done(true, _d, cb);
+				return;
+			}
+			if (is_string(_d)) {
+				if (_d == "bad_token") {
+					// La cuenta guardada ya no existe: crear una nueva
+					__ORB.auth_token = "";
+					__orb_token_save("");
+					__orb_request("auth_guest", {}, method({ cb: cb }, function(_ok2, _d2) { __orb_auth_done(_ok2, _d2, cb); }));
+					return;
+				}
+			}
+			__orb_call(cb, false, _d);
+		}));
+		return;
+	}
+	__orb_request("auth_guest", {}, method({ cb: _callback }, function(_ok, _d) { __orb_auth_done(_ok, _d, cb); }));
+}
+
+/// Crea usuario y contraseña. Si ya era invitado, se queda con su progreso.
+/// _callback(ok, datos_o_error)  errores: "user_taken", "bad_user" (3 a 24 letras, números, _ . -), "bad_pass" (6 o más)
+function orb_register(_user, _pass, _callback = undefined) {
+	__orb_init();
+	__orb_request("auth_register", { user: string(_user), pass: string(_pass) }, method({ cb: _callback }, function(_ok, _d) { __orb_auth_done(_ok, _d, cb); }));
+}
+
+/// Entra con usuario y contraseña (por ejemplo desde otra PC).
+/// _callback(ok, datos_o_error)  errores: "wrong_login", "banned"
+function orb_login(_user, _pass, _callback = undefined) {
+	__orb_init();
+	__orb_request("auth_login", { user: string(_user), pass: string(_pass) }, method({ cb: _callback }, function(_ok, _d) { __orb_auth_done(_ok, _d, cb); }));
+}
+
+/// Sale de la cuenta y borra el token guardado en esta PC.
+function orb_logout(_callback = undefined) {
+	__orb_init();
+	__orb_request("auth_logout", {}, _callback);
+	__ORB.uid = "";
+	__ORB.name = "";
+	__ORB.auth_token = "";
+	__orb_token_save("");
+}
+
+/// Cambia el nombre de tu cuenta (máximo 24 letras). Los de tu sala lo ven al momento.
+function orb_set_name(_name, _callback = undefined) {
+	__orb_init();
+	__orb_request("set_name", { name: string(_name) }, method({ cb: _callback }, function(_ok, _d) {
+		if (_ok && is_string(_d)) __ORB.name = _d;
+		__orb_call(cb, _ok, _d);
+	}));
+}
+
+function orb_me()           { __orb_init(); return __ORB.uid; }          // id de tu cuenta ("" si no tienes)
+function orb_my_name()      { __orb_init(); return __ORB.name; }
+function orb_is_logged_in() { __orb_init(); return __ORB.uid != ""; }
+
+/// Id de cuenta de otro jugador de tu sala ("" si no tiene cuenta)
+function orb_player_uid(_player) {
+	__orb_init();
+	if (_player == __ORB.my_id) return __ORB.uid;
+	var _pl = __ORB.players[$ string(_player)];
+	return is_struct(_pl) ? _pl.uid : "";
+}
+
+/// Nombre de cuenta de otro jugador de tu sala ("" si no tiene cuenta)
+function orb_player_name(_player) {
+	__orb_init();
+	if (_player == __ORB.my_id) return __ORB.name;
+	var _pl = __ORB.players[$ string(_player)];
+	return is_struct(_pl) ? _pl.name : "";
+}
+
+// ---------------- Extras (depuración) ----------------
+
 /// Dibuja el estado de la conexión (útil mientras desarrollas). Úsalo en un Draw GUI.
 function orb_debug_draw(_x, _y) {
 	__orb_init();
 	var _col = (__ORB.status == "connected") ? c_lime : ((__ORB.status == "connecting") ? c_yellow : c_red);
 	var _lines = [
 		"ORBITA: " + __ORB.status + "  (" + (ORB_SECURE ? "wss://" : "ws://") + ORB_HOST + ":" + string(ORB_PORT) + ")",
-		"Mi id: " + string(__ORB.my_id) + "   Ping: " + string(__ORB.ping) + " ms",
+		"Mi id: " + string(__ORB.my_id) + "   Ping: " + string(__ORB.ping) + " ms" + ((__ORB.uid != "") ? ("   Cuenta: " + __ORB.name) : ""),
 		"Sala: " + ((__ORB.cur_room == "") ? "(ninguna)" : __ORB.cur_room) + "   Puesto: " + string(__ORB.slot) + (orb_is_host() ? "   [HOST]" : ""),
 		"Jugadores: " + string(orb_player_count() + ((__ORB.cur_room == "") ? 0 : 1)) + (__ORB.in_queue ? ("   Buscando: " + string(__ORB.queue_count) + "/" + string(__ORB.queue_size)) : "")
 	];

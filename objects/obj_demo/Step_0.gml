@@ -49,3 +49,14 @@ if (keyboard_check_pressed(ord("M"))) {
 		orb_matchmake(2, "demo");
 	}
 }
+
+// L: abrir / cerrar la pantalla de salas personalizadas (crear con contrasena, buscar, lobby)
+if (keyboard_check_pressed(ord("L"))) {
+	if (instance_exists(obj_demo_salas)) instance_destroy(obj_demo_salas);
+	else instance_create_depth(0, 0, -100, obj_demo_salas);
+}
+
+// K: modo ROLLBACK (Rebobina dentro de Orbita): 1v1, 2v2, todos contra todos y cooperativo
+if (keyboard_check_pressed(ord("K"))) {
+	room_goto(rm_rollback);
+}
